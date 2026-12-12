@@ -1,6 +1,6 @@
 # Flying Toasters
 
-A flying toasters screensaver with original artwork. Runs in a browser (`index.html`), as a Windows `.scr` (`windows/`) and as a macOS `.saver` (`mac/`).
+A flying toasters screensaver with original artwork so don't sue me. Runs in a browser (`index.html`), as a Windows `.scr` (`windows/`) and as a macOS `.saver` (`mac/`).
 
 Settings: speed, number of toasters, wing flapping, toast doneness (light to burnt), background, the flight pattern (classic diagonal or random directions) and the amount of rain and lightning in the storm (0 turns each off).
 
