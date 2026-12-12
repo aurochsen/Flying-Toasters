@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flying Toasters</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  body.idle { cursor: none; }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<script>
+(function () {
+  'use strict';
+
+  var canvas = document.getElementById('screen');
+  var ctx = canvas.getContext('2d');
+
+  var BACKGROUND = '#111111';
+  var WING_FRAMES = 10;       // frames in one flap cycle
+  var TOAST_LEVELS = 21;
+  var TOAST_LEVEL = 10;       // 0 pale ... 20 charred
+  var FRAME_MS = 30;          // time per wing frame
+  var REF_HEIGHT = 719;       // height the artwork was captured at
+  var SPEEDS = [167, 250, 400]; // px per second at REF_HEIGHT, travelling down-left at 45 degrees
+
+  var toasterImg = new Image();
+  var toastImg = new Image();
+  var moonImg = new Image();
+  var cloudImg = new Image();
+  var stormImg = new Image();
+  var toasterMono = new Image();
+  var toastMono = new Image();
+  var fogImg = new Image();
+  var loaded = 0;
+  var ASSETS = 8;
+
+  var CLOUD_VARIANTS = 4;
+  var BG_NAMES = ['Black', 'Night sky', 'Blue sky', 'Thunderstorm', 'Classic 1980s', 'Snow', 'Fog'];
+  var background = 0;
+  try {
+    var saved = parseInt(window.localStorage.getItem('toasters.background'), 10);
+    if (saved >= 0 && saved < BG_NAMES.length) background = saved;
+  } catch (err) { /* storage may be unavailable */ }
+  var TOAST_RATIOS = [0, 50, 100, 200, 300];   // percent of the usual number of toast slices
+  var toastPct = 100;
+  try {
+    var t0 = parseInt(window.localStorage.getItem('toasters.toastratio'), 10);
+    if (TOAST_RATIOS.indexOf(t0) >= 0) toastPct = t0;
+  } catch (err) { /* storage may be unavailable */ }
+  var flakes = [];
+  var fogs = [];
+  var FOG_VARIANTS = 4;
+  var PATTERNS = ['Classic diagonal', 'Random directions'];
+  var pattern = 0;
+  try {
+    var p0 = parseInt(window.localStorage.getItem('toasters.pattern'), 10);
+    if (p0 >= 0 && p0 < PATTERNS.length) pattern = p0;
+  } catch (err) { /* storage may be unavailable */ }
+  var LEVELS = [0, 50, 100, 200];   // percent: off, light, normal, heavy
+  var rainPct = 100, lightningPct = 100;
+  try {
+    var r0 = parseInt(window.localStorage.getItem('toasters.rain'), 10);
+    var l0 = parseInt(window.localStorage.getItem('toasters.lightning'), 10);
+    if (LEVELS.indexOf(r0) >= 0) rainPct = r0;
+    if (LEVELS.indexOf(l0) >= 0) lightningPct = l0;
+  } catch (err) { /* storage may be unavailable */ }
+  var stars = [];
+  var clouds = [];
+  var drops = [];
+  var stormClouds = [];
+  var bolt = null;
+  var nextStrike = 0;
+  var RAIN_SLANT = 0.28;      // horizontal travel per unit of fall, towards the left
+
+  var dpr = 1, width = 0, height = 0, unit = 1;
+  var actors = [];
+
+  function pick(list) { return list[Math.floor(Math.random() * list.length)]; }
+
+  function spriteSize(a) {
+    if (a.kind === 'toaster') {
+      return [toasterImg.width / WING_FRAMES * unit, toasterImg.height * unit];
+    }
+    return [toastImg.width / TOAST_LEVELS * unit, toastImg.height * unit];
+  }
+
+  function enter(a, scatter) {
+    var s = spriteSize(a);
+    a.speed = pick(SPEEDS) * unit;
+    a.phase = Math.floor(Math.random() * WING_FRAMES);
+    if (pattern === 0) {
+      a.vx = -a.speed;
+      a.vy = a.speed;
+    } else {
+      // any heading from slightly upward to steeply downward, always drifting left
+      var ang = (-25 + Math.random() * 105) * Math.PI / 180;
+      a.vx = -Math.cos(ang) * a.speed * Math.SQRT2;
+      a.vy = Math.sin(ang) * a.speed * Math.SQRT2;
+    }
+    if (scatter) {
+      a.x = Math.random() * (width + s[0]) - s[0] * 0.5;
+      a.y = Math.random() * (height + s[1]) - s[1] * 0.5;
+      return;
+    }
+    if (pattern === 0) {
+      // new arrivals come in along the top edge or the right edge
+      var p = Math.random() * (width + height);
+      if (p <= width) {
+        a.x = p - s[0] * 0.5;
+        a.y = -s[1];
+      } else {
+        a.x = width;
+        a.y = -s[1] + (p - width);
+      }
+      return;
+    }
+    // random heading: trace back from a random point on screen to the edge it came from
+    var tx = Math.random() * width, ty = Math.random() * height;
+    var tau = (width - tx) / -a.vx;
+    var tauY = a.vy > 0 ? (ty + s[1]) / a.vy : (height - ty) / -a.vy;
+    if (tauY < tau) tau = tauY;
+    a.x = tx - a.vx * tau;
+    a.y = ty - a.vy * tau;
+  }
+
+  function buildActors() {
+    actors = [];
+    var toasters = Math.max(4, Math.round(width * height / (100000 * unit * unit)));
+    var toasts = toastPct === 0 ? 0 : Math.max(1, Math.round(toasters * 0.25 * toastPct / 100));
+    var i, a;
+    for (i = 0; i < toasters + toasts; i++) {
+      a = { kind: i < toasters ? 'toaster' : 'toast' };
+      enter(a, true);
+      actors.push(a);
+    }
+    actors.sort(function (p, q) { return p.speed - q.speed; });
+  }
+
+  function populate() {
+    var i;
+    buildActors();
+
+    stars = [];
+    var starCount = Math.round(width * height / 4500);
+    for (i = 0; i < starCount; i++) {
+      stars.push({
+        x: Math.random() * width,
+        y: Math.random() * height,
+        r: (Math.random() < 0.12 ? 1.6 : 0.8 + Math.random() * 0.6) * Math.max(1, unit),
+        base: 0.35 + Math.random() * 0.65,
+        rate: 0.6 + Math.random() * 2.2,
+        phase: Math.random() * 6.28,
+        twinkle: Math.random() < 0.3 ? 0.5 : 0,
+        warm: Math.random() < 0.2
+      });
+    }
+
+    clouds = [];
+    var cloudCount = Math.max(4, Math.round(width * height / (170000 * unit * unit)));
+    for (i = 0; i < cloudCount; i++) {
+      var c = { kind: i % CLOUD_VARIANTS, scale: (0.7 + Math.random() * 0.9) * unit,
+                speed: (14 + Math.random() * 26) * unit };
+      c.x = Math.random() * (width + 300 * c.scale) - 150 * c.scale;
+      c.y = Math.random() * height - 70 * c.scale;
+      clouds.push(c);
+    }
+    clouds.sort(function (p, q) { return p.scale - q.scale; });
+
+    drops = [];
+    fillDrops();
+
+    stormClouds = [];
+    var stormCount = Math.max(5, Math.round(width * height / (120000 * unit * unit)));
+    for (i = 0; i < stormCount; i++) {
+      var sc = { kind: i % CLOUD_VARIANTS, scale: (1.6 + Math.random() * 1.2) * unit,
+                 speed: (30 + Math.random() * 40) * unit };
+      sc.x = Math.random() * (width + 300 * sc.scale) - 150 * sc.scale;
+      sc.y = -0.15 * height + Math.random() * 0.55 * height;
+      stormClouds.push(sc);
+    }
+    stormClouds.sort(function (p, q) { return p.scale - q.scale; });
+    bolt = null;
+    nextStrike = 0;
+
+    fillFlakes();
+    fogs = [];
+    var fogCount = Math.max(4, Math.round(width * height / (100000 * unit * unit)));
+    for (i = 0; i < fogCount; i++) {
+      var fg = { kind: i % FOG_VARIANTS, scale: (1.4 + Math.random() * 1.6) * unit,
+                 speed: (8 + Math.random() * 16) * unit, front: i % 2 === 1 };
+      fg.x = Math.random() * (width + 480 * fg.scale) - 240 * fg.scale;
+      fg.y = (0.05 + Math.random() * 0.9) * height - 100 * fg.scale;
+      fogs.push(fg);
+    }
+  }
+
+  function newFlake(scatter) {
+    var r = (1 + Math.random() * 2.2) * Math.max(1, unit);
+    return {
+      x: Math.random() * (width + height * 0.3), y: scatter ? Math.random() * height : -r * 2,
+      r: r, vy: (35 + Math.random() * 70) * unit * (0.6 + r / 3.2 * 0.6),
+      drift: (8 + Math.random() * 18) * unit, phase: Math.random() * 6.28, sway: 0.6 + Math.random() * 1.4,
+      alpha: 0.55 + Math.random() * 0.4
+    };
+  }
+
+  function fillFlakes() {
+    var want = Math.min(5000, Math.round(width * height / 5000 * rainPct / 100));
+    while (flakes.length > want) flakes.pop();
+    while (flakes.length < want) flakes.push(newFlake(true));
+  }
+
+  function drawSnow(now, dt) {
+    var t = now / 1000;
+    ctx.fillStyle = '#ffffff';
+    for (var i = 0; i < flakes.length; i++) {
+      var f = flakes[i];
+      f.y += f.vy * dt;
+      f.x -= (f.drift + Math.sin(t * f.sway + f.phase) * 14 * unit) * dt;
+      if (f.y > height + 4 || f.x < -10) {
+        var n = newFlake(false);
+        f.x = n.x; f.y = n.y; f.r = n.r; f.vy = n.vy; f.drift = n.drift; f.alpha = n.alpha;
+      }
+      ctx.globalAlpha = f.alpha;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r, 0, 6.2832);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawFog(dt, front) {
+    var fw = fogImg.width / FOG_VARIANTS;
+    for (var i = 0; i < fogs.length; i++) {
+      var f = fogs[i];
+      if (f.front !== front) continue;
+      var w = fw * f.scale, h = fogImg.height * f.scale;
+      if (!front || true) f.x -= f.speed * dt * (front ? 0.5 : 1);
+      if (f.x < -w) f.x = width + Math.random() * width * 0.1;
+      ctx.globalAlpha = front ? 0.7 : 1;
+      ctx.drawImage(fogImg, f.kind * fw, 0, fw, fogImg.height, f.x, f.y, w, h);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function fillDrops() {
+    var want = Math.min(6000, Math.round(width * height / 2200 * rainPct / 100));
+    while (drops.length > want) drops.pop();
+    while (drops.length < want) drops.push(newDrop(true));
+  }
+
+  function newDrop(scatter) {
+    var len = (14 + Math.random() * 14) * unit;
+    return {
+      x: Math.random() * (width + height * 0.3),
+      y: scatter ? Math.random() * height : -len,
+      vy: (1100 + Math.random() * 600) * unit,
+      len: len
+    };
+  }
+
+  function makeBolt(now) {
+    var segs = [];
+    var x = width * (0.08 + Math.random() * 0.84), y = -6;
+    var endY = height * (0.55 + Math.random() * 0.4);
+    var branches = 0;
+    while (y < endY) {
+      var nx = x + (Math.random() - 0.5) * 60 * unit;
+      var ny = y + (14 + Math.random() * 18) * unit;
+      segs.push([x, y, nx, ny, 0]);
+      if (branches < 4 && Math.random() < 0.22) {
+        branches++;
+        var dir = Math.random() < 0.5 ? -1 : 1;
+        var bx = nx, by = ny, steps = 3 + Math.floor(Math.random() * 5);
+        for (var k = 0; k < steps; k++) {
+          var bnx = bx + dir * (8 + Math.random() * 18) * unit + (Math.random() - 0.5) * 8 * unit;
+          var bny = by + (8 + Math.random() * 14) * unit;
+          segs.push([bx, by, bnx, bny, 1]);
+          bx = bnx; by = bny;
+        }
+      }
+      x = nx; y = ny;
+    }
+    return { segs: segs, t0: now };
+  }
+
+  function boltIntensity(t) {
+    if (t < 0.07) return 1;
+    if (t < 0.13) return 0.25;
+    if (t < 0.22) return 0.95;
+    return 0.9 * Math.exp(-(t - 0.22) * 5.5);
+  }
+
+  function drawStorm(now, dt) {
+    var g = ctx.createLinearGradient(0, 0, 0, height);
+    g.addColorStop(0, '#12161f');
+    g.addColorStop(1, '#343e52');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+
+    var cw = stormImg.width / CLOUD_VARIANTS, i;
+    for (i = 0; i < stormClouds.length; i++) {
+      var c = stormClouds[i];
+      c.x -= c.speed * dt;
+      var w = cw * c.scale, h = stormImg.height * c.scale;
+      if (c.x < -w) {
+        c.x = width + Math.random() * width * 0.2;
+        c.y = -0.15 * height + Math.random() * 0.55 * height;
+      }
+      ctx.drawImage(stormImg, c.kind * cw, 0, cw, stormImg.height, c.x, c.y, w, h);
+    }
+
+    var t = now / 1000;
+    if (lightningPct > 0 && !bolt && t >= nextStrike) {
+      bolt = makeBolt(t);
+      nextStrike = t + (2.5 + Math.random() * 6) * 100 / lightningPct;
+    }
+    if (bolt) {
+      var age = t - bolt.t0;
+      if (age > 0.95) {
+        bolt = null;
+      } else {
+        var k = boltIntensity(age);
+        ctx.fillStyle = 'rgba(190,205,255,' + (0.24 * k).toFixed(3) + ')';
+        ctx.fillRect(0, 0, width, height);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        var passes = [[7, 0.14, '126,164,255'], [3.5, 0.35, '188,208,255'], [1.6, 1, '255,255,255']];
+        for (var p = 0; p < passes.length; p++) {
+          for (var level = 0; level < 2; level++) {
+            ctx.beginPath();
+            for (var s = 0; s < bolt.segs.length; s++) {
+              var sg = bolt.segs[s];
+              if (sg[4] !== level) continue;
+              ctx.moveTo(sg[0], sg[1]);
+              ctx.lineTo(sg[2], sg[3]);
+            }
+            ctx.lineWidth = passes[p][0] * unit * (level ? 0.55 : 1);
+            ctx.strokeStyle = 'rgba(' + passes[p][2] + ',' + (passes[p][1] * k).toFixed(3) + ')';
+            ctx.stroke();
+          }
+        }
+      }
+    }
+  }
+
+  function drawRain(dt) {
+    ctx.beginPath();
+    for (var i = 0; i < drops.length; i++) {
+      var d = drops[i];
+      d.x -= RAIN_SLANT * d.vy * dt;
+      d.y += d.vy * dt;
+      if (d.y > height || d.x < -40) {
+        d.x = Math.random() * (width + height * 0.3);
+        d.y = -d.len;
+      }
+      ctx.moveTo(d.x, d.y);
+      ctx.lineTo(d.x - RAIN_SLANT * d.len, d.y + d.len);
+    }
+    ctx.lineWidth = Math.max(1, unit);
+    ctx.strokeStyle = 'rgba(175,195,225,0.3)';
+    ctx.stroke();
+  }
+
+  function drawBackground(now, dt) {
+    if (background === 5 || background === 6) {
+      var gr = ctx.createLinearGradient(0, 0, 0, height);
+      if (background === 5) { gr.addColorStop(0, '#1c2230'); gr.addColorStop(1, '#46526a'); }
+      else { gr.addColorStop(0, '#424a58'); gr.addColorStop(1, '#7a8394'); }
+      ctx.fillStyle = gr;
+      ctx.fillRect(0, 0, width, height);
+      if (background === 6) drawFog(dt, false);
+      return;
+    }
+    if (background === 4) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, width, height);
+      return;
+    }
+    if (background === 3) {
+      drawStorm(now, dt);
+      return;
+    }
+    if (background === 0) {
+      ctx.fillStyle = BACKGROUND;
+      ctx.fillRect(0, 0, width, height);
+      return;
+    }
+    var g = ctx.createLinearGradient(0, 0, 0, height);
+    var i;
+    if (background === 1) {
+      g.addColorStop(0, '#040612');
+      g.addColorStop(1, '#0e1636');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, width, height);
+      for (i = 0; i < stars.length; i++) {
+        var st = stars[i];
+        var a = st.base * (1 - st.twinkle + st.twinkle * Math.sin(now / 1000 * st.rate + st.phase));
+        ctx.fillStyle = (st.warm ? 'rgba(255,238,205,' : 'rgba(225,235,255,') + a.toFixed(3) + ')';
+        ctx.fillRect(st.x, st.y, st.r, st.r);
+      }
+      var ms = 200 * Math.max(0.8, unit);
+      ctx.drawImage(moonImg, width * 0.82 - ms / 2, height * 0.2 - ms / 2, ms, ms);
+    } else {
+      g.addColorStop(0, '#3b82d6');
+      g.addColorStop(1, '#bfe0f6');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, width, height);
+      var cw = cloudImg.width / CLOUD_VARIANTS;
+      for (i = 0; i < clouds.length; i++) {
+        var c = clouds[i];
+        var d = c.speed * dt;
+        c.x -= d;
+        c.y += d * 0.5;
+        var w = cw * c.scale, h = cloudImg.height * c.scale;
+        if (c.x < -w || c.y > height) {
+          c.x = width + Math.random() * width * 0.3;
+          c.y = -h + Math.random() * height * 0.6;
+        }
+        ctx.drawImage(cloudImg, c.kind * cw, 0, cw, cloudImg.height, c.x, c.y, w, h);
+      }
+    }
+  }
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = window.innerWidth;
+    height = window.innerHeight;
+    unit = height / REF_HEIGHT;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    populate();
+  }
+
+  var last = 0;
+
+  function step(now) {
+    var dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+    var tick = Math.floor(now / FRAME_MS);
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = background !== 4;
+    drawBackground(now, dt);
+    var tImg = background === 4 ? toasterMono : toasterImg;
+    var bImg = background === 4 ? toastMono : toastImg;
+
+    for (var i = 0; i < actors.length; i++) {
+      var a = actors[i];
+      a.x += a.vx * dt;
+      a.y += a.vy * dt;
+
+      var s = spriteSize(a);
+      if (a.x < -s[0] || (a.vy > 0 && a.y > height) || (a.vy < 0 && a.y < -s[1])) {
+        enter(a, false);
+        continue;
+      }
+      if (a.kind === 'toaster') {
+        var fw = toasterImg.width / WING_FRAMES;
+        var f = (tick + a.phase) % WING_FRAMES;
+        ctx.drawImage(tImg, f * fw, 0, fw, toasterImg.height, a.x, a.y, s[0], s[1]);
+      } else {
+        var tw = toastImg.width / TOAST_LEVELS;
+        ctx.drawImage(bImg, TOAST_LEVEL * tw, 0, tw, toastImg.height, a.x, a.y, s[0], s[1]);
+      }
+    }
+    if (background === 3) drawRain(dt);
+    if (background === 5) drawSnow(now, dt);
+    if (background === 6) drawFog(dt, true);
+    requestAnimationFrame(step);
+  }
+
+  function start() {
+    resize();
+    requestAnimationFrame(function (t) { last = t; step(t); });
+  }
+
+  function ready() { if (++loaded === ASSETS) start(); }
+  toasterImg.onload = ready;
+  toastImg.onload = ready;
+  moonImg.onload = ready;
+  cloudImg.onload = ready;
+  stormImg.onload = ready;
+  toasterMono.onload = ready;
+  toastMono.onload = ready;
+  fogImg.onload = ready;
+  toasterImg.src = 'assets/toaster.png';
+  toastImg.src = 'assets/toast.png';
+  moonImg.src = 'assets/moon.png';
+  cloudImg.src = 'assets/cloud.png';
+  stormImg.src = 'assets/stormcloud.png';
+  toasterMono.src = 'assets/toaster_mono.png';
+  toastMono.src = 'assets/toast_mono.png';
+  fogImg.src = 'assets/fog.png';
+
+  var idleTimer = null;
+  function wake() {
+    document.body.classList.remove('idle');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(function () { document.body.classList.add('idle'); }, 2500);
+  }
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) {
+      document.exitFullscreen();
+    } else if (document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen();
+    }
+  }
+
+  window.addEventListener('mousemove', wake);
+  window.addEventListener('dblclick', toggleFullscreen);
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+    if (e.key === 'p' || e.key === 'P') {
+      pattern = (pattern + 1) % PATTERNS.length;
+      for (var q = 0; q < actors.length; q++) enter(actors[q], true);
+      try { window.localStorage.setItem('toasters.pattern', String(pattern)); } catch (err) { /* ignore */ }
+    }
+    if (e.key === 't' || e.key === 'T') {
+      toastPct = TOAST_RATIOS[(TOAST_RATIOS.indexOf(toastPct) + 1) % TOAST_RATIOS.length];
+      buildActors();
+      try { window.localStorage.setItem('toasters.toastratio', String(toastPct)); } catch (err) { /* ignore */ }
+    }
+    if (e.key === 'r' || e.key === 'R') {
+      rainPct = LEVELS[(LEVELS.indexOf(rainPct) + 1) % LEVELS.length];
+      fillDrops();
+      fillFlakes();
+      try { window.localStorage.setItem('toasters.rain', String(rainPct)); } catch (err) { /* ignore */ }
+    }
+    if (e.key === 'l' || e.key === 'L') {
+      lightningPct = LEVELS[(LEVELS.indexOf(lightningPct) + 1) % LEVELS.length];
+      nextStrike = 0;
+      try { window.localStorage.setItem('toasters.lightning', String(lightningPct)); } catch (err) { /* ignore */ }
+    }
+    if (e.key === 'b' || e.key === 'B') {
+      background = (background + 1) % BG_NAMES.length;
+      try { window.localStorage.setItem('toasters.background', String(background)); } catch (err) { /* ignore */ }
+    }
+  });
+  window.addEventListener('resize', function () { if (loaded === ASSETS) resize(); });
+  wake();
+})();
+</script>
+</body>
+</html>

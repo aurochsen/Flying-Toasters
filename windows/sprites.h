@@ -1,0 +1,14 @@
+#define TOASTER_FRAMES 10
+#define TOASTER_W 128
+#define TOASTER_H 127
+#define MOON_W 220
+#define MOON_H 220
+#define CLOUD_VARIANTS 4
+#define CLOUD_W 300
+#define CLOUD_H 140
+#define FOG_VARIANTS 4
+#define FOG_W 480
+#define FOG_H 200
+#define TOAST_LEVELS 21
+#define TOAST_W 90
+#define TOAST_H 57
